@@ -5,7 +5,7 @@
  */
 (() => {
 "use strict";
-const APP_VERSION = "3.9.3";
+const APP_VERSION = "3.10.0";
 /* Hibanapló: minden el nem kapott hibát megjegyez (Beállítások › Hibanapló), hogy utólag kideríthető legyen */
 const ERRLOG = "jf_errlog";
 function logError(kind, msg) {
@@ -200,10 +200,38 @@ function layout() {
   if (keep) { V.tx = -keep[0] * V.K; V.ty = -keep[1] * V.K; } else { V.tx = PAD; V.ty = PAD; }
   clampView(); render();
 }
+/* ===== Folyamatos PDF-nézet: egy PDF oldalai egymás alatt, görgethetően =====
+ * A szerkesztett (aktív) lap mindig egy oldal; a többi oldal fölötte/alatta rajzolódik.
+ * Görgetéskor az aktív lap arra vált, amelyik a képernyő közepén van; tollal bármelyik látható oldalra lehet írni. */
+const DGAP = 16;
+function docInfo() {
+  const pg = S.page, sec = S.sec;
+  if (!pg || !sec || !sec.pdf) return null;
+  const pages = pdfDocsOf(sec).find(a => a.includes(pg)); if (!pages || pages.length < 2) return null;
+  const off = []; let y = 0; for (const p of pages) { off.push(y); y += pgH(p) + DGAP; }
+  const ci = pages.indexOf(pg);
+  return { pages, off, ci, total: y - DGAP, base: off[ci] };
+}
+function switchDocPage(D, j) {
+  const pg = D.pages[j], d = D.off[j] - D.base; if (!pg || pg === S.page) return;
+  V.ty += d * V.K;
+  if (gest) { if (gest.k === "pan") gest.ty0 += d * V.K; else if (gest.k === "pinch") gest.py -= d; }
+  persistPage(S.page, true); clearSel(); hideNoteBar(); hideStkBar();
+  S.page = pg; if (S.sec) { S.set.lastPage[S.sec.id] = pg.id; (S.set.lastPdfPage || (S.set.lastPdfPage = {}))[pdfKey(pg)] = pg.id; } saveSettings();
+  tile = null; ensureBg(pg).then(() => { if (S.page === pg) drawPaper(); });
+  updUR(); renderPageList(); updTitle();
+}
+let noFollow = false;
+function docFollow() { // a képernyő közepén lévő oldal legyen az aktív
+  if (act || noFollow) return; const D = docInfo(); if (!D) return;
+  const cy = (V.ch * .5 - V.ty) / V.K + D.base; let j = 0;
+  for (let i = 0; i < D.pages.length; i++) if (cy >= D.off[i] - DGAP / 2) j = i;
+  if (j !== D.ci) switchDocPage(D, j);
+}
 function clampView() {
-  const pw = W * V.K, ph = pgH(S.page) * V.K;
+  const D = docInfo(), pw = W * V.K, ph = (D ? D.total : pgH(S.page)) * V.K, top = D ? D.base * V.K : 0;
   V.tx = pw + 2 * PAD <= V.cw ? (V.cw - pw) / 2 : clampN(V.tx, V.cw - pw - PAD, PAD);
-  V.ty = ph + 2 * PAD + 30 <= V.ch ? PAD : clampN(V.ty, V.ch - ph - PAD - 30, PAD);
+  V.ty = ph + 2 * PAD + 30 <= V.ch ? PAD + top : clampN(V.ty, V.ch - ph - PAD - 30 + top, PAD + top);
 }
 function zoomAt(z, sx, sy) {
   z = clampN(z, ZMIN, ZMAX);
@@ -222,6 +250,7 @@ function cssApply() {
 let renderT = 0, renderRaf = 0;
 function render() {
   clearTimeout(renderT); if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
+  docFollow();
   R.K = V.K; R.tx = V.tx; R.ty = V.ty; cP.style.transform = ""; cI.style.transform = "";
   drawPaper(); drawInk(); if (!act) clearLive(); else setViewT(xL);
   placeSel(); placeNoteBar(); placeStk(); updZoomUI(); hiResSoon();
@@ -252,7 +281,7 @@ async function ensureBg(pg) {
   const blob = await DB.get("blobs", pg.bg.id);
   if (!blob) return;
   try { bgCache.set(pg.bg.id, await createImageBitmap(blob)); } catch (e) { console.error(e); }
-  while (bgCache.size > 3) { const [k, b] = bgCache.entries().next().value; if (S.page && S.page.bg && S.page.bg.id === k) { bgCache.delete(k); bgCache.set(k, b); continue; } try { b.close(); } catch (_) {} bgCache.delete(k); }
+  while (bgCache.size > 8) { const [k, b] = bgCache.entries().next().value; if (S.page && S.page.bg && S.page.bg.id === k) { bgCache.delete(k); bgCache.set(k, b); continue; } try { b.close(); } catch (_) {} bgCache.delete(k); }
 }
 function bgRect(pg) {
   const ph = pgH(pg), r = pg.bg.w / pg.bg.h; let w = W, h = W / r;
@@ -314,6 +343,20 @@ function drawPaper() {
   x.save(); x.beginPath(); x.rect(0, 0, W, ph); x.clip();
   paintPaper(x, pg, 1 / (V.K * DPR), pc, pageNoOf(pg), visRect(), tile && tile.key === viewKey() ? tile : null);
   x.restore();
+  const D = docInfo(); if (!D) return;
+  const vr = visRect();
+  D.pages.forEach((p, i) => {
+    if (i === D.ci) return; const dy = D.off[i] - D.base, h = pgH(p);
+    if (dy + h < vr[1] - 40 || dy > vr[3] + 40) return;
+    if (p.bg && !bgCache.has(p.bg.id) && !p.__bgLoading) { p.__bgLoading = 1; ensureBg(p).then(() => { delete p.__bgLoading; drawPaper(); }); }
+    const v2 = [vr[0], vr[1] - dy, vr[2], vr[3] - dy];
+    x.save(); x.translate(0, dy);
+    x.save(); x.shadowColor = "rgba(200,107,255,.3)"; x.shadowBlur = 16 * DPR; x.fillStyle = pc; x.fillRect(0, 0, W, h); x.restore();
+    x.beginPath(); x.rect(0, 0, W, h); x.clip();
+    paintPaper(x, p, 1 / (V.K * DPR), pc, pageNoOf(p), v2, null);
+    try { paintInk(x, p, v2, S.set.notesOn); } catch (e) { logError("rajz", e && e.message); }
+    x.restore();
+  });
 }
 
 const wOf = (s, pr) => s.t === "h" ? s.w * 6 : s.w * (0.35 + 0.95 * pr);
@@ -708,6 +751,8 @@ cL.addEventListener("pointerdown", e => {
   if (gest) { touches.clear(); gest = null; render(); }
   e.preventDefault(); capture(e); closePops();
   if (e.pointerType === "pen") penUntil = Date.now() + 800;
+  { const D = docInfo(); if (D) { const y0 = ptOf(e)[1]; if (y0 < 0 || y0 > pgH(S.page)) { // másik PDF-oldalra írunk: az legyen az aktív
+    const yd = y0 + D.base; const j = D.pages.findIndex((p, i) => yd >= D.off[i] && yd <= D.off[i] + pgH(p)); if (j >= 0 && j !== D.ci) { switchDocPage(D, j); noFollow = true; render(); noFollow = false; } } } }
   const pg = S.page; if (!pg) return;
   const [x, y] = ptOf(e), id = e.pointerId, er = S.tool === "er" || isEraserEvt(e);
   if (!er && S.tool !== "lasso") { const mk = recMarkAt(pg, x, y); if (mk) { playRec(mk.rec, mk.off); return; } }
