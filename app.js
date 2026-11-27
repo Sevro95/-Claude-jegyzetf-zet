@@ -5,7 +5,7 @@
  */
 (() => {
 "use strict";
-const APP_VERSION = "3.10.0";
+const APP_VERSION = "3.11.0";
 /* Hibanapló: minden el nem kapott hibát megjegyez (Beállítások › Hibanapló), hogy utólag kideríthető legyen */
 const ERRLOG = "jf_errlog";
 function logError(kind, msg) {
@@ -142,8 +142,8 @@ function packPts(p) { const o = []; let px = 0, py = 0, pp = 0;
 function unpackPts(s) { const a = s ? s.split(",").map(Number) : [], o = []; let x = 0, y = 0, z = 0;
   for (let i = 0; i + 2 < a.length; i += 3) { x += a[i]; y += a[i + 1]; z += a[i + 2]; o.push([x / 10, y / 10, z / 100]); }
   return o; }
-const serStroke = s => ({ id: s.id, t: s.t, c: s.c, w: s.w, a: s.a, ts: s.ts, mt: s.mt || s.ts, p: packPts(s.p) });
-const deserStroke = s => bbox({ id: s.id, t: s.t, c: s.c, w: s.w, a: s.a, ts: s.ts, mt: s.mt, p: unpackPts(s.p) });
+const serStroke = s => ({ id: s.id, t: s.t, c: s.c, w: s.w, a: s.a, ts: s.ts, mt: s.mt || s.ts, p: packPts(s.p), sh: s.sh || undefined });
+const deserStroke = s => { const o = bbox({ id: s.id, t: s.t, c: s.c, w: s.w, a: s.a, ts: s.ts, mt: s.mt, p: unpackPts(s.p) }); if (s.sh && Array.isArray(s.sh.q)) o.sh = s.sh; return o; };
 function serializePage(pg) {
   return { v: 2, id: pg.id, nb: pg.nb, created: pg.created, updated: pg.updated, paper: pg.paper, bg: pg.bg, h: pgH(pg), mmW: pg.mmW || 210, title: pg.title || "",
     strokes: pg.strokes.map(serStroke), marks: pg.marks.map(m => ({ ...m })),
@@ -395,6 +395,7 @@ function pencilSeg(x, s, i) {
   x.globalAlpha = (s.a || .6) * (.4 + .6 * (p[i - 1][2] + p[i][2]) / 2); seg(x, s, i); x.restore();
 }
 function drawStroke(x, s) {
+  if (s.sh) { drawShape(x, s); return; }
   const p = s.p; if (!p.length) return;
   x.lineCap = "round"; x.lineJoin = "round";
   if (s.t === "g") {
@@ -522,7 +523,7 @@ function paintInk(x, pg, clip, notes = true) {
   if (notes) for (const n of pg.notes || []) { if (clip && !overlap(noteRect(n), clip)) continue; drawNote(x, n, clip); }
 }
 const clipPage = (x, pg) => { x.beginPath(); x.rect(0, 0, W, pgH(pg)); x.clip(); };
-function drawInk() { dirty = null; clearCtx(xI, cI); const pg = S.page; if (!pg) return; xI.save(); clipPage(xI, pg); paintInk(xI, pg, visRect(), S.set.notesOn); paintRecMarks(xI, pg); xI.restore(); }
+function drawInk() { dirty = null; clearCtx(xI, cI); const pg = S.page; if (!pg) return; xI.save(); clipPage(xI, pg); paintInk(xI, pg, visRect(), S.set.notesOn); paintRecMarks(xI, pg); paintGrips(xI, pg); xI.restore(); }
 /* Csak a megváltozott terület újrarajzolása (radír, lasszós mozgatás, kész feladat kihúzása, cetli) */
 let dirty = null, dirtyRaf = 0;
 function markDirty(r) {
@@ -535,7 +536,7 @@ function redrawRegion(r) {
   const a = Math.max(0, vr[0], r[0] - 6), b = Math.max(0, vr[1], r[1] - 6), c = Math.min(W, vr[2], r[2] + 6), d = Math.min(pgH(pg), vr[3], r[3] + 6);
   if (c <= a || d <= b) return;
   setViewT(xI); xI.save(); xI.beginPath(); xI.rect(a, b, c - a, d - b); xI.clip(); xI.clearRect(a, b, c - a, d - b);
-  paintInk(xI, pg, [a, b, c, d], S.set.notesOn); paintRecMarks(xI, pg); xI.restore();
+  paintInk(xI, pg, [a, b, c, d], S.set.notesOn); paintRecMarks(xI, pg); paintGrips(xI, pg); xI.restore();
 }
 const strokeRect = s => { const k = reach(s); return [s.bb[0] - k, s.bb[1] - k, s.bb[2] + k, s.bb[3] + k]; };
 function doneRowsTouching(pg, bb) {
@@ -649,9 +650,9 @@ function restore(pg, snap) {
   touchPage(pg);
 }
 function undo() { const pg = S.page, u = S.undo.get(pg.id) || []; if (!u.length) return;
-  (S.redo.get(pg.id) || S.redo.set(pg.id, []).get(pg.id)).push(snapshot(pg)); restore(pg, u.pop()); updUR(); }
+  (S.redo.get(pg.id) || S.redo.set(pg.id, []).get(pg.id)).push(snapshot(pg)); restore(pg, u.pop()); updUR(); SH.pl = null; if (SH.sel) drawInk(); }
 function redo() { const pg = S.page, r = S.redo.get(pg.id) || []; if (!r.length) return;
-  (S.undo.get(pg.id) || S.undo.set(pg.id, []).get(pg.id)).push(snapshot(pg)); restore(pg, r.pop()); updUR(); }
+  (S.undo.get(pg.id) || S.undo.set(pg.id, []).get(pg.id)).push(snapshot(pg)); restore(pg, r.pop()); updUR(); SH.pl = null; if (SH.sel) drawInk(); }
 $("bUndo").onclick = undo; $("bRedo").onclick = redo;
 
 /* Feladat-négyzet helye: mindig a bal margónál, sorba igazítva; ha a sor foglalt, a következő szabad sorba kerül */
@@ -776,6 +777,7 @@ cL.addEventListener("pointerdown", e => {
   }
   if (S.tool === "lasso") { act = { kind: "lasso", id, pts: [[x, y]] }; return; }
   if (x < 0 || y < 0 || x > W || y > pgH(pg)) return; // a lapon kívül nem írunk
+  if (isShapeTool(S.tool)) { shapeDown(pg, x, y, e, id); return; }
   if (S.tool === "box" || S.tool === "q") { act = { kind: "place", id, x, y }; return; }
   if (S.tool === "pen") { const m = markAt(pg, x, y); if (m) { act = { kind: "tap", id, m, sx: e.clientX, sy: e.clientY, p0 }; return; } }
   startStroke(id, p0, null);
@@ -800,6 +802,7 @@ cL.addEventListener("pointermove", e => {
     if (Math.hypot(e.clientX - act.sx, e.clientY - act.sy) > 6) { const p0 = act.p0; startStroke(act.id, p0, null); } else return;
   }
   if (act.kind === "erase") { for (const ev of evs) { const [x, y] = ptOf(ev); eraseAt(x, y); } return; }
+  if (act.kind === "shape" || act.kind === "grip" || act.kind === "htap") { if (act.kind !== "htap") shapeMove(e); return; }
   if (act.kind === "lasso") { const L = act.pts; for (const ev of evs) L.push(ptOf(ev));
     clearLive(); xL.save(); xL.setLineDash([6, 5]); xL.strokeStyle = "#00B8D4"; xL.lineWidth = 2 / V.K; xL.beginPath();
     xL.moveTo(L[0][0], L[0][1]); for (const q of L) xL.lineTo(q[0], q[1]); xL.stroke(); xL.restore(); return; }
@@ -846,6 +849,7 @@ function endPointer(e) {
     pg.marks.push(nm); drawInk(); touchPage(pg); return;
   }
   if (a.kind === "lasso") { clearLive(); selectPoly(a.pts); return; }
+  if (a.kind === "shape" || a.kind === "grip" || a.kind === "htap") { shapeEnd(a); return; }
   if (a.kind === "move") { if (a.moved) { pushUndo(pg, a.snap); touchPage(pg); } return; }
   if (a.kind === "draw") {
     const s = a.s; clearLive(); bbox(s); s.mt = s.ts;
@@ -871,7 +875,8 @@ function recoverAct(why) {
   const a = act;
   try { if (a.kind === "draw" && a.s.p.length) { endPointer({ pointerId: a.id, pointerType: "pen" }); } else { act = null; clearLive();
     if (a.kind === "erase" && a.changed && S.page) { pushUndo(S.page, a.snap); touchPage(S.page); }
-    if ((a.kind === "move" || a.kind === "nmove" || a.kind === "nsize") && a.moved && S.page) { pushUndo(S.page, a.snap); touchPage(S.page); } } }
+    if ((a.kind === "move" || a.kind === "nmove" || a.kind === "nsize") && a.moved && S.page) { pushUndo(S.page, a.snap); touchPage(S.page); }
+    if (a.kind === "grip" && a.moved && S.page) { pushUndo(S.page, a.snap0); touchPage(S.page); } } }
   catch (e) { logError("helyreállítás", e && e.message); act = null; clearLive(); }
   act = null; logError("bevitel", "beragadt érintés feloldva: " + why + " (" + a.kind + ")");
 }
@@ -908,7 +913,7 @@ function eraseList(list, x, y, R) {
     hit = true; grow(strokeRect(s));
     if (S.set.erMode === "part") {
       let cur = [];
-      const flush = () => { if (cur.length >= 2) out.push(bbox({ ...s, id: uid(), p: cur, mt: Date.now() })); cur = []; };
+      const flush = () => { if (cur.length >= 2) { const n = bbox({ ...s, id: uid(), p: cur, mt: Date.now() }); delete n.sh; out.push(n); } cur = []; };
       // ritka pontú (gyors) vonalnál sűrítünk, hogy a radír a pontok között is vágjon
       const dense = [p[0]], stepMax = Math.max(1.5, r / 3);
       for (let i = 1; i < p.length; i++) { const a = p[i - 1], b = p[i], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / stepMax);
@@ -976,11 +981,11 @@ function clearSel() { if (!S.sel) return; S.sel = null; placeSel(); }
 function moveSel(dx, dy) {
   const pg = S.page;
   if (!act.cloned) { // az áthelyezett vonalak új objektumok, hogy a visszavonás az eredetit őrizze
-    pg.strokes = pg.strokes.map(s => S.sel.ids.has(s.id) ? { ...s, p: s.p.map(q => q.slice()), bb: s.bb.slice() } : s);
+    pg.strokes = pg.strokes.map(s => S.sel.ids.has(s.id) ? { ...s, p: s.p.map(q => q.slice()), bb: s.bb.slice(), sh: s.sh ? cloneSh(s.sh) : undefined } : s);
     act.cloned = true;
   }
   const now = Date.now(), before = S.sel.bb.slice();
-  for (const s of pg.strokes) if (S.sel.ids.has(s.id)) { for (const q of s.p) { q[0] += dx; q[1] += dy; } s.bb[0] += dx; s.bb[2] += dx; s.bb[1] += dy; s.bb[3] += dy; s.mt = now; }
+  for (const s of pg.strokes) if (S.sel.ids.has(s.id)) { for (const q of s.p) { q[0] += dx; q[1] += dy; } if (s.sh) for (const q of s.sh.q) { q[0] += dx; q[1] += dy; } s.bb[0] += dx; s.bb[2] += dx; s.bb[1] += dy; s.bb[3] += dy; s.mt = now; }
   for (const m of pg.marks) if (S.sel.mids.has(m.id)) { m.x += dx; m.y += dy; }
   S.sel.bb = [S.sel.bb[0] + dx, S.sel.bb[1] + dy, S.sel.bb[2] + dx, S.sel.bb[3] + dy];
   act.moved = true;
@@ -992,7 +997,7 @@ $("sDel").onclick = () => { const pg = S.page; pushUndo(pg, snapshot(pg));
   pg.strokes = pg.strokes.filter(s => !S.sel.ids.has(s.id)); pg.marks = pg.marks.filter(m => !S.sel.mids.has(m.id));
   clearSel(); drawInk(); touchPage(pg); };
 $("sCopy").onclick = () => { const pg = S.page; pushUndo(pg, snapshot(pg)); const off = 8 * MM, now = Date.now(), ids = new Set(), mids = new Set();
-  for (const s of pg.strokes.filter(s => S.sel.ids.has(s.id))) { const n = bbox({ ...s, id: uid(), ts: now, mt: now, p: s.p.map(q => [q[0] + off, q[1] + off, q[2]]) }); pg.strokes.push(n); ids.add(n.id); }
+  for (const s of pg.strokes.filter(s => S.sel.ids.has(s.id))) { const n = bbox({ ...s, id: uid(), ts: now, mt: now, p: s.p.map(q => [q[0] + off, q[1] + off, q[2]]) }); if (s.sh) n.sh = { ...s.sh, q: s.sh.q.map(q => [q[0] + off, q[1] + off]) }; pg.strokes.push(n); ids.add(n.id); }
   for (const m of pg.marks.filter(m => S.sel.mids.has(m.id))) { const n = { ...m, id: uid(), x: m.x + off, y: m.y + off, ts: now, done: false }; delete n.dt; pg.marks.push(n); mids.add(n.id); }
   S.sel = { ids, mids }; selBounds(); placeSel(); drawInk(); touchPage(pg); };
 $("sColor").onclick = () => {
@@ -1006,6 +1011,209 @@ $("sColor").onclick = () => {
   rc.style.left = Math.max(8, Math.min(br.left, innerWidth - 310)) + "px"; rc.style.top = (br.bottom + 6) + "px";
 };
 $("sDone").onclick = () => clearSel();
+
+/* ================= Alakzatok (3.11): vonal, vonallánc, kör, ív, téglalap, ellipszis, sraffozás =================
+   Az alakzat egy tollvonás (t:"p") „sh” leírással: { k: fajta, q: pontok, z: zárt vonallánc, h: sraffozott }.
+   A „p” a körvonal mintavételezett pontjait tartja, így a lasszó, a radír, a szinkron és az összefoglaló is látja. */
+const SHAPES = { ln: "Vonal", pl: "Vonallánc", ci: "Kör", ar: "Ív", re: "Téglalap", el: "Ellipszis", ht: "Sraffozás" };
+const isShapeTool = t => !!SHAPES[t];
+const penish = () => S.tool === "pen" || isShapeTool(S.tool);
+const SH = { sel: null, pl: null }; // sel: kijelölt alakzat; pl: folytatható vonallánc
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const shW = s => wOf(s, .5);
+const TAU = 2 * Math.PI;
+function circ3(a, m, b) { // a három ponton átmenő kör [cx, cy, r]
+  const d = 2 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]));
+  if (Math.abs(d) < 1e-6) return null;
+  const a2 = a[0] * a[0] + a[1] * a[1], m2 = m[0] * m[0] + m[1] * m[1], b2 = b[0] * b[0] + b[1] * b[1];
+  const ux = (a2 * (m[1] - b[1]) + m2 * (b[1] - a[1]) + b2 * (a[1] - m[1])) / d, uy = (a2 * (b[0] - m[0]) + m2 * (a[0] - b[0]) + b2 * (m[0] - a[0])) / d;
+  return [ux, uy, Math.hypot(a[0] - ux, a[1] - uy)];
+}
+function arcGeo(q) { // [cx, cy, r, kezdőszög, végszög, ellentétes irány] – null, ha a három pont egy egyenesbe esik
+  const c = circ3(q[0], q[1], q[2]); if (!c || c[2] > 50 * W) return null;
+  const ang = p => Math.atan2(p[1] - c[1], p[0] - c[0]), norm = t => ((t % TAU) + TAU) % TAU;
+  const a0 = ang(q[0]), am = ang(q[1]), a1 = ang(q[2]);
+  return [c[0], c[1], c[2], a0, a1, !(norm(am - a0) < norm(a1 - a0))];
+}
+const closedSh = sh => sh.k === "ci" || sh.k === "re" || sh.k === "el" || (sh.k === "pl" && !!sh.z);
+function shapePath(x, sh) {
+  const q = sh.q; x.beginPath();
+  if (sh.k === "ln") { x.moveTo(q[0][0], q[0][1]); x.lineTo(q[1][0], q[1][1]); }
+  else if (sh.k === "pl") { x.moveTo(q[0][0], q[0][1]); for (let i = 1; i < q.length; i++) x.lineTo(q[i][0], q[i][1]); if (sh.z) x.closePath(); }
+  else if (sh.k === "ci") x.arc(q[0][0], q[0][1], dist(q[0], q[1]), 0, TAU);
+  else if (sh.k === "ar") { const g = arcGeo(q); if (g) x.arc(g[0], g[1], g[2], g[3], g[4], g[5]); else { x.moveTo(q[0][0], q[0][1]); x.lineTo(q[2][0], q[2][1]); } }
+  else if (sh.k === "re") { const [a, b] = q; x.rect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])); }
+  else if (sh.k === "el") { const [a, b] = q; x.ellipse((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.max(.01, Math.abs(b[0] - a[0]) / 2), Math.max(.01, Math.abs(b[1] - a[1]) / 2), 0, 0, TAU); }
+}
+function drawShape(x, s) {
+  const sh = s.sh; x.save(); x.strokeStyle = s.c; x.lineCap = "round"; x.lineJoin = "round";
+  if (sh.h && closedSh(sh) && s.bb) { // sraffozás: 45°-os vonalak 2,5 mm-enként, az alakzatra vágva
+    shapePath(x, sh); x.save(); x.clip(); const [a, b, c, d] = s.bb, st = 2.5 * MM * Math.SQRT2;
+    x.lineWidth = Math.max(.5, shW(s) * .45); x.beginPath();
+    for (let k = a + b; k <= c + d + st; k += st) { x.moveTo(a - 1, k - a + 1); x.lineTo(c + 1, k - c - 1); }
+    x.stroke(); x.restore();
+  }
+  x.lineWidth = shW(s); shapePath(x, sh); x.stroke(); x.restore();
+}
+function shapePts(sh) {
+  const out = [], P = .5, step = 2 * MM, q = sh.q;
+  const seg = (a, b, first) => { const n = Math.max(1, Math.ceil(dist(a, b) / step)); for (let i = first ? 0 : 1; i <= n; i++) out.push([a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, P]); };
+  const arc = (cx, cy, rx, ry, a0, a1) => { const n = Math.max(12, Math.ceil(Math.abs(a1 - a0) * Math.max(rx, ry) / step)); for (let i = 0; i <= n; i++) { const t = a0 + (a1 - a0) * i / n; out.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t), P]); } };
+  if (sh.k === "ln") seg(q[0], q[1], true);
+  else if (sh.k === "pl") { for (let i = 1; i < q.length; i++) seg(q[i - 1], q[i], i === 1); if (sh.z && q.length > 2) seg(q[q.length - 1], q[0], false); }
+  else if (sh.k === "ci") { const r = dist(q[0], q[1]); arc(q[0][0], q[0][1], r, r, 0, TAU); }
+  else if (sh.k === "ar") { const g = arcGeo(q); if (!g) seg(q[0], q[2], true); else { const a0 = g[3]; let a1 = g[4]; if (g[5]) { while (a1 > a0) a1 -= TAU; } else { while (a1 < a0) a1 += TAU; } arc(g[0], g[1], g[2], g[2], a0, a1); } }
+  else if (sh.k === "re") { const [a, b] = q, c = [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]; for (let i = 0; i < 4; i++) seg(c[i], c[(i + 1) % 4], i === 0); }
+  else if (sh.k === "el") { const [a, b] = q; arc((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.abs(b[0] - a[0]) / 2, Math.abs(b[1] - a[1]) / 2, 0, TAU); }
+  if (!out.length) out.push([q[0][0], q[0][1], P]);
+  return out;
+}
+const cloneSh = sh => ({ ...sh, q: sh.q.map(v => v.slice()) });
+function shapeStroke(base, sh) { const s = { ...base, sh: cloneSh(sh) }; s.p = shapePts(s.sh); return bbox(s); }
+function normBox(q) { const [a, b] = q; return [[Math.min(a[0], b[0]), Math.min(a[1], b[1])], [Math.max(a[0], b[0]), Math.max(a[1], b[1])]]; }
+
+/* Fogás: pontfogás (vég-, felező-, közép-, sarok-, negyedpont) és szögfogás */
+function snapCands(pg, skipId) {
+  const L = [], add = (p, n) => L.push([p[0], p[1], n]), mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  for (const s of pg.strokes) {
+    if (s.id === skipId) continue;
+    if (!s.sh) { if (s.p.length > 1 && s.t !== "h") { add(s.p[0], "Végpont"); add(s.p[s.p.length - 1], "Végpont"); } continue; }
+    const q = s.sh.q, k = s.sh.k;
+    if (k === "ln" || k === "pl") { q.forEach(v => add(v, "Végpont")); for (let i = 1; i < q.length; i++) add(mid(q[i - 1], q[i]), "Felezőpont"); if (k === "pl" && s.sh.z && q.length > 2) add(mid(q[q.length - 1], q[0]), "Felezőpont"); }
+    else if (k === "ci") { const r = dist(q[0], q[1]); add(q[0], "Középpont"); for (const [dx, dy] of [[r, 0], [0, r], [-r, 0], [0, -r]]) add([q[0][0] + dx, q[0][1] + dy], "Negyedpont"); }
+    else if (k === "ar") { add(q[0], "Végpont"); add(q[2], "Végpont"); const g = arcGeo(q); if (g) add(g, "Középpont"); }
+    else if (k === "re") { const [a, b] = normBox(q); [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]].forEach((c, i, A) => { add(c, "Sarokpont"); add(mid(c, A[(i + 1) % 4]), "Felezőpont"); }); add(mid(a, b), "Középpont"); }
+    else if (k === "el") { const [a, b] = normBox(q), c = mid(a, b); add(c, "Középpont"); add([a[0], c[1]], "Negyedpont"); add([b[0], c[1]], "Negyedpont"); add([c[0], a[1]], "Negyedpont"); add([c[0], b[1]], "Negyedpont"); }
+  }
+  return L;
+}
+function snapPt(pt, base, cands) {
+  if (S.set.snapP !== false) { let best = null, bd = 14 / V.K;
+    for (const c of cands) { const d = Math.hypot(c[0] - pt[0], c[1] - pt[1]); if (d < bd) { bd = d; best = c; } }
+    if (best) return { p: [best[0], best[1]], lbl: best[2] }; }
+  if (base && S.set.snapA !== false) { const st = (+S.set.snapStep || 15) * Math.PI / 180, dx = pt[0] - base[0], dy = pt[1] - base[1], L = Math.hypot(dx, dy);
+    if (L > 0) { const a = Math.round(Math.atan2(dy, dx) / st) * st; return { p: [base[0] + L * Math.cos(a), base[1] + L * Math.sin(a)] }; } }
+  return { p: pt.slice() };
+}
+const fmtMM = v => (v / MM).toLocaleString("hu-HU", { maximumFractionDigits: v / MM < 100 ? 1 : 0 });
+function shapeInfo(sh, cur) { // a toll melletti címke szövege
+  const q = sh.q;
+  if (sh.k === "ln" || sh.k === "pl") { const i = cur == null ? q.length - 1 : cur, a = q[i > 0 ? i - 1 : 1], b = q[i];
+    if (!a || !b) return ""; const deg = Math.round(((-Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI) + 360) % 360); return deg + "° · " + fmtMM(dist(a, b)) + " mm"; }
+  if (sh.k === "ci") return "r = " + fmtMM(dist(q[0], q[1])) + " mm";
+  if (sh.k === "ar") { const g = arcGeo(q); return g ? "r = " + fmtMM(g[2]) + " mm" : fmtMM(dist(q[0], q[2])) + " mm"; }
+  const [a, b] = normBox(q); return fmtMM(b[0] - a[0]) + " × " + fmtMM(b[1] - a[1]) + " mm";
+}
+function snapMark(x, sp) { // fogásjelölő a pont körül
+  if (!sp || !sp.lbl) return;
+  const [px, py] = sp.p, r = 6 / V.K; x.save(); x.lineWidth = 2 / V.K; x.strokeStyle = "#16A34A"; x.beginPath();
+  if (sp.lbl === "Felezőpont") { x.moveTo(px - r, py + r * .8); x.lineTo(px, py - r); x.lineTo(px + r, py + r * .8); x.closePath(); }
+  else if (sp.lbl === "Középpont") { x.arc(px, py, r, 0, TAU); x.moveTo(px - r * .6, py - r * .6); x.lineTo(px + r * .6, py + r * .6); x.moveTo(px + r * .6, py - r * .6); x.lineTo(px - r * .6, py + r * .6); }
+  else if (sp.lbl === "Negyedpont") { x.moveTo(px, py - r); x.lineTo(px + r, py); x.lineTo(px, py + r); x.lineTo(px - r, py); x.closePath(); }
+  else x.rect(px - r, py - r, 2 * r, 2 * r);
+  x.stroke(); x.restore();
+}
+function liveTag(x, txt, at, dy) { // sötét címke a lapon (képernyőméretben)
+  if (!txt) return; const k = 1 / V.K, fs = 12 * k; x.save(); x.font = "600 " + fs + "px 'Chakra Petch', 'IBM Plex Sans', sans-serif";
+  const w = x.measureText(txt).width + 14 * k, h = 22 * k, lx = at[0] + 14 * k, ly = at[1] + (dy || 14) * k;
+  x.fillStyle = "rgba(13,9,21,.9)"; x.fillRect(lx, ly, w, h); x.fillStyle = dy ? "#3DFFB5" : "#00E5FF"; x.textBaseline = "middle"; x.fillText(txt, lx + 7 * k, ly + h / 2); x.restore();
+}
+function shapeLive(a) {
+  clearLive(); if (a.prev) { drawShape(xL, a.prev); liveTag(xL, shapeInfo(a.prev.sh, a.cur), a.snap ? a.snap.p : a.p0); }
+  if (a.snap && a.snap.lbl) { snapMark(xL, a.snap); liveTag(xL, a.snap.lbl, a.snap.p, -34); }
+}
+
+/* Fogópontok a kijelölt alakzaton */
+function gripsOf(s) {
+  const q = s.sh.q, k = s.sh.k, G = [];
+  if (k === "ln" || k === "pl" || k === "ar") q.forEach((v, i) => G.push({ p: v, i }));
+  else if (k === "ci") { const r = dist(q[0], q[1]); G.push({ p: q[0], t: "c" }); for (const [dx, dy] of [[r, 0], [0, r], [-r, 0], [0, -r]]) G.push({ p: [q[0][0] + dx, q[0][1] + dy], t: "r" }); }
+  else { const [a, b] = normBox(q); [[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]].forEach((c, i) => G.push({ p: c, i })); G.push({ p: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], t: "c" }); }
+  return G;
+}
+function gripAt(s, x, y) { const tol = 16 / V.K; let best = null, bd = tol; for (const g of gripsOf(s)) { const d = Math.hypot(g.p[0] - x, g.p[1] - y); if (d < bd) { bd = d; best = g; } } return best; }
+function paintGrips(x, pg) {
+  if (!SH.sel || !isShapeTool(S.tool)) return; const s = pg.strokes.find(t => t.id === SH.sel); if (!s || !s.sh) return;
+  const h = 5 / V.K; x.save(); x.lineWidth = 1.5 / V.K; x.strokeStyle = "#0D0915";
+  x.setLineDash([5 / V.K, 4 / V.K]); x.strokeStyle = "rgba(0,229,255,.8)"; x.lineWidth = 1 / V.K; x.strokeRect(s.bb[0] - 3 / V.K, s.bb[1] - 3 / V.K, s.bb[2] - s.bb[0] + 6 / V.K, s.bb[3] - s.bb[1] + 6 / V.K); x.setLineDash([]);
+  for (const g of gripsOf(s)) { x.fillStyle = "#00E5FF"; x.fillRect(g.p[0] - h, g.p[1] - h, 2 * h, 2 * h); x.strokeStyle = "#0D0915"; x.lineWidth = 1.5 / V.K; x.strokeRect(g.p[0] - h, g.p[1] - h, 2 * h, 2 * h); }
+  x.restore();
+}
+const gripPad = s => { const r = strokeRect(s), k = 12 / V.K; return [r[0] - k, r[1] - k, r[2] + k, r[3] + k]; };
+function setShapeSel(id) { const pg = S.page, old = SH.sel && pg && pg.strokes.find(s => s.id === SH.sel); SH.sel = id;
+  if (old) markDirty(gripPad(old)); const s = id && pg && pg.strokes.find(t => t.id === id); if (s) markDirty(gripPad(s)); }
+function shapeAt(pg, x, y) { const tol = 10 / V.K;
+  for (let i = pg.strokes.length - 1; i >= 0; i--) { const s = pg.strokes[i]; if (!s.sh || !inBB(s.bb, x, y, tol + s.w)) continue; const p = s.p, r = tol + shW(s) / 2;
+    if (p.some((q, j) => j > 0 && nearSeg(p[j - 1][0], p[j - 1][1], q[0], q[1], x, y, r))) return s; }
+  return null; }
+
+/* Bevitel */
+function shapeDown(pg, x, y, e, id) {
+  const sel = SH.sel && pg.strokes.find(s => s.id === SH.sel && s.sh);
+  if (sel) { const g = gripAt(sel, x, y); if (g) { act = { kind: "grip", id, sid: sel.id, g, snap0: snapshot(pg), cands: snapCands(pg, sel.id), sx: e.clientX, sy: e.clientY, moved: false }; return; } }
+  if (S.tool === "ht") { act = { kind: "htap", id, x, y }; return; }
+  const cands = snapCands(pg, null), sp = snapPt([x, y], null, cands); let p0 = sp.p, cont = null;
+  if (S.tool === "pl" && SH.pl) { const s = pg.strokes.find(t => t.id === SH.pl); if (s && s.sh && !s.sh.z && dist(s.sh.q[s.sh.q.length - 1], p0) < 16 / V.K) { cont = s; p0 = s.sh.q[s.sh.q.length - 1].slice(); } }
+  act = { kind: "shape", id, k: S.tool, p0, path: [[x, y]], cands, cont, sx: e.clientX, sy: e.clientY, moved: false, snap: sp.lbl ? sp : null,
+    base: { id: cont ? cont.id : uid(), t: "p", c: S.set.penColor, w: S.set.penW, ts: cont ? cont.ts : Date.now() } };
+  setViewT(xL); shapeLive(act);
+}
+function pathMid(P) { let L = 0; for (let i = 1; i < P.length; i++) L += dist(P[i - 1], P[i]); let h = L / 2;
+  for (let i = 1; i < P.length; i++) { const d = dist(P[i - 1], P[i]); if (d >= h && d > 0) { const t = h / d; return [P[i - 1][0] + (P[i][0] - P[i - 1][0]) * t, P[i - 1][1] + (P[i][1] - P[i - 1][1]) * t]; } h -= d; }
+  return P[P.length - 1]; }
+function shapeMove(e) {
+  const a = act, [x, y] = ptOf(e);
+  if (!a.moved && Math.hypot(e.clientX - a.sx, e.clientY - a.sy) < 6) return;
+  a.moved = true;
+  if (a.kind === "grip") { gripMove(a, [x, y]); return; }
+  a.path.push([x, y]);
+  const base = a.k === "ln" || a.k === "pl" ? a.p0 : null, sp = snapPt([x, y], base, a.cands), p1 = sp.p; a.snap = sp;
+  let sh;
+  if (a.k === "pl" && a.cont) { const q = a.cont.sh.q.map(v => v.slice()); if (q.length >= 3 && dist(p1, q[0]) < 1e-6) sh = { k: "pl", q, z: 1 }; else sh = { k: "pl", q: q.concat([p1]) }; }
+  else if (a.k === "ar") sh = { k: "ar", q: [a.p0, pathMid(a.path.concat([p1])), p1] };
+  else sh = { k: a.k, q: [a.p0, p1] };
+  a.prev = shapeStroke(a.base, sh); a.cur = null; shapeLive(a);
+}
+function gripMove(a, pt) {
+  const pg = S.page, i = pg.strokes.findIndex(s => s.id === a.sid); if (i < 0) return;
+  const old = pg.strokes[i], sh = cloneSh(old.sh), q = sh.q, g = a.g, k = sh.k;
+  let base = null; if (k === "ln") base = q[1 - g.i]; else if (k === "pl") base = q[g.i - 1] || q[g.i + 1];
+  const sp = snapPt(pt, base, a.cands), p = sp.p; a.snap = sp;
+  if (k === "ln" || k === "pl" || k === "ar") q[g.i] = p;
+  else if (k === "ci") { if (g.t === "c") { const dx = p[0] - q[0][0], dy = p[1] - q[0][1]; q[0] = p; q[1] = [q[1][0] + dx, q[1][1] + dy]; } else q[1] = p; }
+  else { const [mn, mx] = normBox(q); q[0] = mn; q[1] = mx;
+    if (g.t === "c") { const dx = p[0] - (mn[0] + mx[0]) / 2, dy = p[1] - (mn[1] + mx[1]) / 2; q[0] = [mn[0] + dx, mn[1] + dy]; q[1] = [mx[0] + dx, mx[1] + dy]; }
+    else if (g.i === 0) q[0] = p; else if (g.i === 2) q[1] = p; else if (g.i === 1) { q[0][1] = p[1]; q[1][0] = p[0]; } else { q[0][0] = p[0]; q[1][1] = p[1]; } }
+  const s = shapeStroke(old, sh); s.mt = Date.now(); pg.strokes[i] = s;
+  const r0 = gripPad(old), r1 = gripPad(s); markDirty([Math.min(r0[0], r1[0]), Math.min(r0[1], r1[1]), Math.max(r0[2], r1[2]), Math.max(r0[3], r1[3])]);
+  clearLive(); liveTag(xL, shapeInfo(sh, k === "ln" || k === "pl" ? g.i : null), p); if (sp.lbl) { snapMark(xL, sp); liveTag(xL, sp.lbl, p, -34); }
+}
+function shapeEnd(a) {
+  const pg = S.page; clearLive();
+  if (a.kind === "grip") { if (a.moved) { pushUndo(pg, a.snap0); touchPage(pg); } return; }
+  if (a.kind === "htap") { const hit = [...pg.strokes].reverse().find(s => s.sh && closedSh(s.sh) && inBB(s.bb, a.x, a.y, 0) && inPoly(a.x, a.y, s.p));
+    if (!hit) { toast("Koppints egy zárt alakzat (kör, téglalap, ellipszis, zárt vonallánc) belsejébe."); return; }
+    const snap = snapshot(pg), s = shapeStroke(hit, { ...hit.sh, h: hit.sh.h ? 0 : 1 }); s.mt = Date.now();
+    pg.strokes = pg.strokes.map(t => t === hit ? s : t); pushUndo(pg, snap); markDirty(strokeRect(s)); touchPage(pg); return; }
+  const s = a.prev;
+  if (!a.moved || !s || Math.max(s.bb[2] - s.bb[0], s.bb[3] - s.bb[1]) < MM) { // koppintás: alakzat kijelölése, vonallánc lezárása
+    const hit = shapeAt(pg, a.path[0][0], a.path[0][1]); SH.pl = null; setShapeSel(hit ? hit.id : null); return; }
+  const snap = snapshot(pg); s.mt = Date.now();
+  if (a.cont) pg.strokes = pg.strokes.map(t => t.id === a.cont.id ? s : t); else pg.strokes.push(s);
+  pushUndo(pg, snap);
+  SH.pl = s.sh.k === "pl" && !s.sh.z ? s.id : null;
+  if (SH.sel) setShapeSel(null);
+  markDirty(strokeRect(s)); touchPage(pg);
+}
+function markSnap() {
+  $("snapA").setAttribute("aria-pressed", String(S.set.snapA !== false)); $("snapP").setAttribute("aria-pressed", String(S.set.snapP !== false));
+  $("snapStep").value = String(S.set.snapStep || 15); $("snapStep").disabled = S.set.snapA === false;
+}
+$("snapA").onclick = () => { S.set.snapA = S.set.snapA === false; markSnap(); saveSettings(); };
+$("snapP").onclick = () => { S.set.snapP = S.set.snapP === false; markSnap(); saveSettings(); };
+$("snapStep").onchange = () => { S.set.snapStep = +$("snapStep").value || 15; saveSettings(); };
+function delShapeSel() { const pg = S.page; if (!pg || !SH.sel) return; const s = pg.strokes.find(t => t.id === SH.sel); if (!s) return;
+  const snap = snapshot(pg); pg.strokes = pg.strokes.filter(t => t !== s); SH.sel = null; pushUndo(pg, snap); markDirty(gripPad(s)); touchPage(pg); }
 
 /* ================= Matricák (épületgépészeti elemek) ================= */
 const STICKERS = [
@@ -1091,7 +1299,7 @@ function addNote() {
   markDirty(noteRect(n)); touchPage(pg); showNoteBar(n.id);
   toast("Jegyzetcetli: írj rá tollal, a felső sávjánál fogva mozgathatod, a jobb alsó sarkánál méretezheted.");
 }
-for (const id of ["bNote", "bNoteH", "bNoteD"]) $(id).onclick = () => { closePanels(); addNote(); };
+for (const id of ["bNote", "bNoteH", "bNoteD"]) if ($(id)) $(id).onclick = () => { closePanels(); addNote(); };
 function noteDrag(dx, dy) {
   const pg = S.page, i = pg.notes.findIndex(q => q.id === act.nid); if (i < 0) return;
   if (!act.moved) { pg.notes[i] = { ...pg.notes[i] }; act.moved = true; } // új objektum: a visszavonás az eredetit őrzi
@@ -1204,7 +1412,11 @@ const TOOL_PANEL = { pen: "pPen", hi: "pHi", pc: "pPc", er: "pEr" };
 function setTool(t) {
   if (t !== "lasso") clearSel();
   if (t !== "stk") hideStkBar();
+  const hadGrips = SH.sel && isShapeTool(S.tool);
+  SH.pl = null; if (!isShapeTool(t)) SH.sel = null;
   S.tool = t;
+  $("snapBar").hidden = !isShapeTool(t) || t === "ht"; markSnap();
+  if (hadGrips && S.page) drawInk();
   document.querySelectorAll(".tool[data-tool]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tool === t)));
   renderPalette();
 }
@@ -1213,14 +1425,14 @@ document.querySelectorAll(".tool[data-tool]").forEach(b => b.addEventListener("c
   if (S.tool === t && TOOL_PANEL[t]) { if (openPanel(TOOL_PANEL[t], b)) renderPanel(TOOL_PANEL[t]); return; }
   setTool(t); closePanels();
 }));
-$("bFavPens").onclick = () => { if (S.tool !== "pen") setTool("pen"); if (openPanel("pPen", $("bFavPens"))) renderPanel("pPen"); };
-$("bMix").onclick = () => { if (S.tool !== "pen" && S.tool !== "hi") setTool("pen"); const id = S.tool === "hi" ? "pHi" : "pPen"; if (openPanel(id, $("bMix"))) renderPanel(id); };
-$("bWidth").onclick = () => { if (!["pen", "hi", "pc"].includes(S.tool)) setTool("pen"); const id = TOOL_PANEL[S.tool]; if (openPanel(id, $("bWidth"))) renderPanel(id); };
+$("bFavPens").onclick = () => { if (!penish()) setTool("pen"); if (openPanel("pPen", $("bFavPens"))) renderPanel("pPen"); };
+$("bMix").onclick = () => { if (!penish() && S.tool !== "hi") setTool("pen"); const id = S.tool === "hi" ? "pHi" : "pPen"; if (openPanel(id, $("bMix"))) renderPanel(id); };
+$("bWidth").onclick = () => { if (!["pen", "hi", "pc"].includes(S.tool) && !penish()) setTool("pen"); const id = TOOL_PANEL[S.tool] || "pPen"; if (openPanel(id, $("bWidth"))) renderPanel(id); };
 function renderPanel(id) {
   if (id === "pPen") {
     renderFavPens(); syncPicker();
     const box = $("penSlots"), a = activeSlot("pen"); box.textContent = "";
-    slots("pen").forEach((c, i) => box.append(swatch(c, i === a, "Toll " + (i + 1) + ". színhelye " + c, () => { if (S.tool !== "pen") setTool("pen"); useSlot("pen", i); })));
+    slots("pen").forEach((c, i) => box.append(swatch(c, i === a, "Toll " + (i + 1) + ". színhelye " + c, () => { if (!penish()) setTool("pen"); useSlot("pen", i); })));
     if (document.activeElement !== $("penHexIn")) $("penHexIn").value = slots("pen")[a].toUpperCase();
     renderWidthFor("pen");
   } else if (id === "pHi") {
@@ -1257,7 +1469,7 @@ function setSlotColor(k, i, c) { slots(k)[i] = c; S.set[k + "Slot"] = i; setColo
 function renderPalette() {
   const k = colorKind(), cur = S.set[curKeyOf(k)], a = activeSlot(k), box = $("recent"); box.textContent = "";
   slots(k).forEach((c, i) => box.append(swatch(c, i === a && c.toLowerCase() === cur.toLowerCase(), (k === "hi" ? "Kiemelő " : "Toll ") + (i + 1) + ". színe " + c, () => {
-    if (S.tool !== "pen" && S.tool !== "hi") setTool("pen");
+    if (!penish() && S.tool !== "hi") setTool("pen");
     const kk = colorKind();
     if (activeSlot(kk) === i && S.set[curKeyOf(kk)].toLowerCase() === slots(kk)[i].toLowerCase()) { $("bMix").click(); return; }
     useSlot(kk, i);
@@ -1285,14 +1497,14 @@ function livePick() { const c = rgbToHex(...hsvToRgb(hsv[0] % 360, hsv[1], hsv[2
 for (const [id, fn] of [["sv", (x, y) => { hsv[1] = x; hsv[2] = 1 - y; }], ["hue", x => { hsv[0] = Math.min(359.9, x * 360); }]]) {
   const el = $(id);
   const at = e => { const r = el.getBoundingClientRect(); fn(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))); };
-  el.addEventListener("pointerdown", e => { e.preventDefault(); if (S.tool !== "pen") setTool("pen"); pickDrag = { id }; try { el.setPointerCapture(e.pointerId); } catch (_) {} at(e); livePick(); });
+  el.addEventListener("pointerdown", e => { e.preventDefault(); if (!penish()) setTool("pen"); pickDrag = { id }; try { el.setPointerCapture(e.pointerId); } catch (_) {} at(e); livePick(); });
   el.addEventListener("pointermove", e => { if (!pickDrag || pickDrag.id !== id) return; at(e); livePick(); });
   const end = () => { if (!pickDrag || pickDrag.id !== id) return; pickDrag = null; setSlotColor("pen", activeSlot("pen"), S.set.penColor); };
   el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
 }
 $("penHexIn").addEventListener("change", () => {
   const v = $("penHexIn").value.trim().replace(/^#?/, "#");
-  if (/^#[0-9a-f]{6}$/i.test(v)) { if (S.tool !== "pen") setTool("pen"); setSlotColor("pen", activeSlot("pen"), v.toLowerCase()); syncPicker(); }
+  if (/^#[0-9a-f]{6}$/i.test(v)) { if (!penish()) setTool("pen"); setSlotColor("pen", activeSlot("pen"), v.toLowerCase()); syncPicker(); }
   else { $("penHexIn").value = slots("pen")[activeSlot("pen")].toUpperCase(); toast("Színkód formátuma: #1F4FA3"); }
 });
 $("penHexIn").addEventListener("keydown", e => { if (e.key === "Enter") $("penHexIn").blur(); });
@@ -1314,7 +1526,7 @@ function renderFavPens() {
     const nm = document.createElement("span"); nm.textContent = f.n;
     const mm = document.createElement("span"); mm.className = "mm"; mm.textContent = fmtMm(mmOfW("pen", f.w));
     b.append(svg, nm, mm);
-    b.onclick = () => { if (S.tool !== "pen") setTool("pen"); setWidth("pen", f.w); setColor("pen", f.c); renderPanel("pPen"); };
+    b.onclick = () => { if (!penish()) setTool("pen"); setWidth("pen", f.w); setColor("pen", f.c); renderPanel("pPen"); };
     const d = document.createElement("button"); d.className = "del"; d.setAttribute("aria-label", "Kedvenc törlése: " + f.n);
     d.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
     d.onclick = () => { list.splice(i, 1); saveSettings(); renderFavPens(); };
@@ -1366,7 +1578,7 @@ for (const k of ["pen", "hi", "pc"]) {
     S.set.favW[k] = sameW(S.set.favW[k], curW(k)) ? null : curW(k); saveSettings(); renderWidthUI(); };
 }
 function renderFavW() {
-  const k = wKind(), fav = (S.set.favW || {})[k], fb = $("favW"), show = (S.tool === "pen" || S.tool === "hi" || S.tool === "pc") && fav != null;
+  const k = wKind(), fav = (S.set.favW || {})[k], fb = $("favW"), show = (penish() || S.tool === "hi" || S.tool === "pc") && fav != null;
   fb.hidden = !show;
   if (show) { fb.querySelector(".fav span").textContent = fmtMm(mmOfW(k, fav)).replace(" mm", ""); fb.setAttribute("aria-pressed", String(sameW(fav, curW(k))));
     fb.title = (k === "hi" ? "Kedvenc szélesség: " : "Kedvenc vastagság: ") + fmtMm(mmOfW(k, fav)); }
@@ -3136,8 +3348,9 @@ document.addEventListener("keydown", e => {
   else if (c && k === "0") { e.preventDefault(); $("zFitW").click(); }
   else if (e.key === "PageDown" || e.key === "ArrowRight" && e.altKey) go(1);
   else if (e.key === "PageUp" || e.key === "ArrowLeft" && e.altKey) go(-1);
-  else if (e.key === "Escape") { closePops(); clearSel(); hideNoteBar(); hideStkBar(); }
+  else if (e.key === "Escape") { closePops(); clearSel(); hideNoteBar(); hideStkBar(); SH.pl = null; if (SH.sel) setShapeSel(null); }
   else if ((e.key === "Delete" || e.key === "Backspace") && S.stk) $("kDel").click();
+  else if ((e.key === "Delete" || e.key === "Backspace") && SH.sel && isShapeTool(S.tool)) delShapeSel();
 });
 let rt; addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { checkNarrow(); layout(); }, 120); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawPaper);
